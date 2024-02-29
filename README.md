@@ -1,4 +1,5 @@
 # Code for "Is this model reliable for everyone? Testing for strong calibration"
+Paper to appear in AISTATS 2024
 
 This folder contains all the code for reproducing experiments from the manuscript.
 
