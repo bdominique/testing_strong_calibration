@@ -13,6 +13,7 @@ from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression, LinearRegression
 from sklearn.model_selection import TimeSeriesSplit, KFold, ParameterGrid
 from sklearn.calibration import CalibrationDisplay
+from sklearn.metrics import accuracy_score, roc_auc_score
 
 from common import make_prob, to_safe_logit
 
@@ -40,11 +41,13 @@ class SubgroupDetector:
         np_X: np.ndarray,
         np_Y: np.ndarray,
         ml_mdl,
+        preds,
     ):
         """
         @param np_X: variables in audit data
         @param np_Y: outcomes in audit data
         @param ml_mdl: the ML algorithm to audit, should be a sklearn model
+        @param preds: the predictions from the ML model we are auditing.
 
         @return test results in a pandas dataframe, additional data frame that can be used for plotting,
             if the plotting function is implemented
@@ -52,13 +55,13 @@ class SubgroupDetector:
         plot_df = None
         if self.one_sided:
             if self.alternative == "greater":
-                result_df, plot_df = self._test_one_sided(np_X, np_Y, ml_mdl, test_greater=True)
+                result_df, plot_df = self._test_one_sided(np_X, np_Y, ml_mdl, preds, test_greater=True)
             elif self.alternative == "less":
-                result_df, plot_df = self._test_one_sided(np_X, np_Y, ml_mdl, test_greater=False)
+                result_df, plot_df = self._test_one_sided(np_X, np_Y, ml_mdl, preds,  test_greater=False)
             else:
                 # If testing two-sided but the test procedure only does one-sided, do a Bonferroni correction
-                res_greater_df, _ = self._test_one_sided(np_X, np_Y, ml_mdl, test_greater=True)
-                res_less_df, _ = self._test_one_sided(np_X, np_Y, ml_mdl, test_greater=False)
+                res_greater_df, _ = self._test_one_sided(np_X, np_Y, ml_mdl, preds,  test_greater=True)
+                res_less_df, _ = self._test_one_sided(np_X, np_Y, ml_mdl, preds,  test_greater=False)
                 if res_less_df is not None and res_greater_df is not None:
                     result_df = pd.concat([res_greater_df, res_less_df]).reset_index(drop=True)
                     print("result_df", result_df)
@@ -75,12 +78,12 @@ class SubgroupDetector:
                     result_df = res_less_df
         else:
             assert self.alternative == 'both'
-            result_df, plot_df = self._test_two_sided(np_X, np_Y, ml_mdl)
+            result_df, plot_df = self._test_two_sided(np_X, np_Y, ml_mdl, preds)
 
         return result_df, plot_df
 
     def _test_one_sided(
-        self, np_X: np.ndarray, np_Y: np.ndarray, ml_mdl, test_greater: bool=True
+        self, np_X: np.ndarray, np_Y: np.ndarray, ml_mdl, preds, test_greater: bool=True
     ):
         """
         Performs the one-sided test. Calculates the critical value using Monte Carlo procedure to
@@ -122,11 +125,9 @@ class SubgroupDetector:
     def plot(self, plot_dfs, plot_file: str):
         # Not implemented by default
         return
-    
-    def get_feat_imports(self, orig_ml_mdl, test_X, test_Y) -> pd.DataFrame:
+    def get_feat_imports(self, test_df, orig_ml_mdl, test_X, test_Y, n_repeats) -> pd.DataFrame:
         # Not implemented by default
         return
-
 class HosmerLemeshow(SubgroupDetector):
     """
     Squared subgroup-level residuals along the predicted logit (or covariate axes)
@@ -236,13 +237,14 @@ class WidmannKernelTest(SubgroupDetector):
         return pd.Series({self.main_statistic: kernel_calib})
 
     def _test_two_sided(
-        self, np_X: np.ndarray, np_Y: np.ndarray, ml_mdl
+        self, np_X: np.ndarray, np_Y: np.ndarray, ml_mdl, preds
     ):
         """
         Performs the one-sided test. Calculates the critical value using Monte Carlo procedure to
         control finite-sample Type I error.
         """
-        pred_prob = ml_mdl.predict_proba(np_X[:, ml_mdl.train_axes])[:, 1]
+        #pred_prob = ml_mdl.predict_proba(np_X[:, ml_mdl.train_axes])[:, 1]
+        pred_prob = preds
         gamma =  np.median(np.abs(pred_prob.reshape((-1,1)) - pred_prob.reshape((1,-1))))
 
         # Compute test statistic
@@ -328,11 +330,35 @@ class SplitTesting(SubgroupDetector):
             test_sign = 1 if test_greater else -1
             null_prob = make_prob(pred_prob + test_sign * self.tolerance_prob)
             pred_vals = test_sign * (residual_mdl.predict_proba(np_X_aug)[:,1] - null_prob)
+            #print(pred_vals)
         else:
             # If a regression model
-            pred_vals = residual_mdl.predict(np_X_aug) 
+            pred_vals = residual_mdl.predict(np_X_aug)
         return pred_vals
-
+    def _get_auc(self, residual_mdl, np_X_aug, np_Y, pred_prob, detector_name, test_greater):
+        if detector_name in CLASSIFIERS:
+            # If a classification model
+            y_pred = residual_mdl.predict_proba(np_X_aug)[:,1]
+            #print("CLASSIFIER", y_pred)
+            #print("MAX IS", np.max(y_pred))
+            #print("MIN IS", np.min(y_pred))
+            auc = roc_auc_score(np_Y, y_pred)
+        else:
+            # If a regression model
+            y_pred = residual_mdl.predict(np_X_aug)
+            for i in range(len(y_pred)):
+                #print("OG", y_pred[i])
+                #print("Y_TRUE", pred_prob[i])
+                if y_pred[i] < 0:
+                    y_pred[i] = -1* (y_pred[i] - pred_prob[i])
+                else:
+                    y_pred[i] = pred_prob[i] - y_pred[i]
+                #print("NEW", y_pred[i])
+            #print("REGRESSION", y_pred)
+            #print("MAX IS", np.max(y_pred))
+            #print("MIN IS", np.min(y_pred))
+            auc = roc_auc_score(np_Y, y_pred)
+        return auc
     def _fit_detectors(
         self, np_X, np_Y, pred_prob, train_idxs, test_greater=True,
     ):
@@ -341,6 +367,8 @@ class SplitTesting(SubgroupDetector):
         """
         residual = self._get_residual(np_Y, pred_prob, test_greater)
         
+        print("HOW MANY SAMPLES ARE WE TRAINING THE RESIDUAL MODELS WITH: ", len(train_idxs))
+        #print(dsd)
         # Train the residual models
         np_X_aug = self._get_x_features(np_X, pred_prob)
         all_residual_models = []
@@ -391,6 +419,7 @@ class SplitTesting(SubgroupDetector):
         
         model_meta_df = pd.DataFrame.from_dict(model_descript_dicts)
         model_meta_df["model_idx"] = model_meta_df.index
+        #print(model_meta_df)
         return all_residual_models, model_meta_df
     
     def _get_pred_val_list(self, detectors, detector_meta_df, np_X, pred_prob, valid_idxs, test_greater):
@@ -404,6 +433,20 @@ class SplitTesting(SubgroupDetector):
             pred_val_list.append(pred_vals)
         
         return pred_val_list
+
+    def _get_auc_list(self, detectors, detector_meta_df, np_X, np_Y, pred_prob, valid_idxs, test_greater):
+        """
+        Get the predictions from all the detectors
+        """
+        np_X_aug = self._get_x_features(np_X, pred_prob)
+        auc_list = []
+        for idx, detector in enumerate(detectors):
+            #print("ITER", idx)
+            auc = self._get_auc(detector, np_X_aug[valid_idxs], np_Y[valid_idxs], pred_prob[valid_idxs], detector_meta_df.class_name[idx], test_greater)
+            auc_list.append(auc)
+            #print(auc)
+        
+        return auc_list
     
     def _get_train_valid_idxs(self, np_Y):
         """
@@ -413,34 +456,48 @@ class SplitTesting(SubgroupDetector):
         n_train = int(self.split * np_Y.size)
         train_idxs = idxs[:n_train]
         valid_idxs = idxs[n_train:]
+        logging.info("HOW MANY SAMPLES ARE WE TRAINING THE RESIDUAL MODELS WITH: ", len(train_idxs))
+        logging.info("HOW MANY SAMPLES ARE WE TESTING THE RESIDUAL MODELS WITH: ", len(valid_idxs))
+
         return train_idxs, valid_idxs
 
-    def _simulate_null_res(self, pred_prob_valid, pred_val_list, detector_meta_df, test_greater: bool):
+    def _simulate_null_res(self, pred_prob_valid, pred_val_list, detector_meta_df, acc_list, test_greater: bool):
         """
         Simulate the test statistic under the worst-case null distribution
         @return simulated test statistics under the null
         """
         logging.info("SIMULATION NULL ONE SIDED")
+        #print("SIMULATION NULL ONE SIDED")
+
         test_sign = 1 if test_greater else -1
         perturbed_mu = make_prob(pred_prob_valid + self.tolerance_prob * test_sign)
+        #print(perturbed_mu)
     
         sampled_y = np.random.binomial(n=1, p=perturbed_mu, size=(self.n_boot, perturbed_mu.size))
+        #print("SAMPLED Y", sampled_y)
+        #print("SAMPLED Y SIZE", sampled_y.size)
         residuals = self._get_residual(sampled_y, pred_prob_valid, test_greater)
-        boot_dfs, _ = self._get_test_stats(pred_val_list, detector_meta_df, residuals, null_prob=perturbed_mu, pred_prob=pred_prob_valid, test_greater=test_greater)
+        #print("RESIDUALS", residuals)
+        boot_dfs, _ = self._get_test_stats(pred_val_list, detector_meta_df, residuals, acc_list, null_prob=perturbed_mu, pred_prob=pred_prob_valid, test_greater=test_greater)
         boot_dfs = boot_dfs.reset_index(drop=True)
         boot_dfs = boot_dfs.pivot(index='method', columns='replicate', values='test_stat')
         return boot_dfs.transpose()
 
     def _test_one_sided(
-        self, np_X, np_Y, ml_mdl, test_greater=True
+        self, np_X, np_Y, ml_mdl, preds, test_greater=True,
     ):
         """
         Run test, get test statistic
         """
         np.random.seed(self.random_state)
-        pred_prob = ml_mdl.predict_proba(np_X[:, ml_mdl.train_axes])[:, 1]
+        #pred_prob = ml_mdl.predict_proba(np_X[:, ml_mdl.train_axes])[:, 1]
+        pred_prob = preds
         train_idxs, valid_idxs = self._get_train_valid_idxs(np_Y)
         residual = self._get_residual(np_Y, pred_prob, test_greater).reshape((1,-1))
+        
+        #how many samples we're training/validating with
+        logging.info("HOW MANY SAMPLES ARE WE TRAINING THE RESIDUAL MODELS WITH: ", len(train_idxs))
+        logging.info("HOW MANY SAMPLES ARE WE TESTING THE RESIDUAL MODELS WITH: ", len(valid_idxs))
         
         # Fit the detectors
         self.detectors, self.detector_meta_df = self._fit_detectors(
@@ -448,16 +505,20 @@ class SplitTesting(SubgroupDetector):
         )
         # Get the predictions from all the detectors
         pred_val_list = self._get_pred_val_list(self.detectors, self.detector_meta_df, np_X, pred_prob, valid_idxs, test_greater)
-        # Get test statistic for the observed data
-        test_stats_df, plot_df = self._get_test_stats(pred_val_list, self.detector_meta_df, residual[:,valid_idxs], pred_prob=pred_prob[valid_idxs], test_greater=test_greater, do_print=True)
+        auc_list = self._get_auc_list(self.detectors, self.detector_meta_df, np_X, np_Y, pred_prob, valid_idxs, test_greater)
+        self.detector_meta_df['auc'] = auc_list 
 
-        print(test_stats_df)
+        # Get test statistic for the observed data
+        test_stats_df, plot_df = self._get_test_stats(pred_val_list, self.detector_meta_df, auc_list, residual[:,valid_idxs], pred_prob=pred_prob[valid_idxs], test_greater=test_greater, do_print=True)
+
+        #print(test_stats_df)
         logging.info("test statistics %s", test_stats_df)
         
         # Simulate the test statistic under the worst-case null distribution
         pred_prob_valid = pred_prob[valid_idxs]
-        boot_dfs = self._simulate_null_res(pred_prob_valid, pred_val_list, self.detector_meta_df, test_greater)
-
+        boot_dfs = self._simulate_null_res(pred_prob_valid, pred_val_list, self.detector_meta_df, auc_list, test_greater)
+        
+        
         # Summarize results
         test_stats_df['pval'] = [np.mean(test_stats_df.test_stat[col_name] <= boot_dfs[col_name]) for col_name in test_stats_df.index]        
         test_stats_df['method'] = test_stats_df.index
@@ -529,6 +590,9 @@ class SplitTestingTwoSided(SplitTesting):
         """
         residuals_greater = self._get_residual(np_Y, pred_prob, test_greater=True)
         residuals_less = -self._get_residual(np_Y, pred_prob, test_greater=False)
+        
+        print("HOW MANY SAMPLES ARE WE TRAINING THE RESIDUAL MODELS WITH: ", len(train_idxs))
+        #print(dsd)
 
         # Train the residual models
         np_X_aug = self._get_x_features(np_X, pred_prob)
@@ -626,11 +690,12 @@ class SplitTestingTwoSided(SplitTesting):
         return boot_dfs.transpose()
 
     def _test_two_sided(
-        self, np_X, np_Y, base_lr
+        self, np_X, np_Y, base_lr, preds
     ):
         logging.info("SPLIT TWO TESTING")
         np.random.seed(self.random_state)
-        pred_prob = base_lr.predict_proba(np_X)[:, 1]
+        #pred_prob = base_lr.predict_proba(np_X)[:, 1]
+        pred_prob = preds
         train_idxs, valid_idxs = self._get_train_valid_idxs(np_Y)
 
         residuals_greater = self._get_residual(np_Y, pred_prob, test_greater=True).reshape((1,-1))
@@ -697,20 +762,30 @@ class CVTesting(SplitTesting):
         )
 
     def _test_one_sided(
-        self, np_X, np_Y, ml_mdl, test_greater: bool
+        self, np_X, np_Y, ml_mdl, preds, test_greater: bool
     ):
         np.random.seed(self.random_state)
-        pred_prob = ml_mdl.predict_proba(np_X[:, ml_mdl.train_axes])[:, 1]
+        #pred_prob = base_lr.predict_proba(np_X)[:, 1]
+        pred_prob = preds        
         residuals = self._get_residual(np_Y, pred_prob, test_greater).reshape((1,-1))
         
         kf = KFold(n_splits=self.cv)
         all_pred_vals = []
+        all_aucs = []
         self.detectors = []
         for fold_idx, (train_idxs, test_idxs) in enumerate(kf.split(np_X)):
+            #print("FOLD IDX: ", fold_idx)
+            #print("TRAIN IDX: ", train_idxs)
+            #print("TEST IDX: ", test_idxs)
+            #how many samples we're training/validating with
+            logging.info("FOLD NUMBER: %s", fold_idx)
+            logging.info("HOW MANY SAMPLES ARE WE TRAINING THE RESIDUAL MODELS WITH: %s", len(train_idxs))
+            logging.info("HOW MANY SAMPLES ARE WE TESTING THE RESIDUAL MODELS WITH: %s", len(test_idxs))
             detectors_fold, self.detector_meta_df = self._fit_detectors(
                 np_X, np_Y, pred_prob, train_idxs, test_greater=test_greater
             )
             pred_val_list = self._get_pred_val_list(detectors_fold, self.detector_meta_df, np_X, pred_prob, test_idxs, test_greater)
+            auc_list = np.asarray(self._get_auc_list(detectors_fold, self.detector_meta_df, np_X, np_Y, pred_prob, test_idxs, test_greater))#.reshape(-1,1)
             # Concatenate all predictions
             if len(all_pred_vals) == 0:
                 self.detectors = [[detector] for detector in detectors_fold]
@@ -719,14 +794,31 @@ class CVTesting(SplitTesting):
                 for i, (pred_vals, detector) in enumerate(zip(pred_val_list, detectors_fold)):
                     self.detectors[i].append(detector)
                     all_pred_vals[i] = np.concatenate([all_pred_vals[i], pred_vals])
+            """
+            if len(all_aucs) == 0:
+                all_aucs = auc_list
+            else:
+                for i, aucs in enumerate(auc_list):
+                    print("aucs",aucs,np.shape(aucs), type(aucs))
+                    print("auc[i]", all_aucs[i],np.shape(all_aucs[i]),type(all_aucs[i]))
+                    all_aucs[i] = np.concatenate((all_aucs[i], aucs))
+                    #all_aucs[i].append(aucs)
+            """
+            all_aucs.append(auc_list.tolist())
         
-        test_stats_df, plot_df = self._get_test_stats(all_pred_vals, self.detector_meta_df, residuals, pred_prob=pred_prob, test_greater=test_greater, do_print=True)
+        auc_list = np.array(all_aucs).mean(0)
+        self.detector_meta_df['auc'] = auc_list 
+        #print(self.detector_meta_df)
+        test_stats_df, plot_df = self._get_test_stats(all_pred_vals, self.detector_meta_df, test_residuals=residuals, acc_list=auc_list, pred_prob=pred_prob, test_greater=test_greater, do_print=True)
         print("test_stats", test_stats_df)
         logging.info("test_stats %s", test_stats_df)
 
         # Simulate the test statistic under the worst-case null distribution
-        boot_dfs = self._simulate_null_res(pred_prob, all_pred_vals, self.detector_meta_df, test_greater)
-
+        boot_dfs = self._simulate_null_res(pred_prob, all_pred_vals, self.detector_meta_df, auc_list, test_greater)
+        
+        #print("BOOT DF", boot_dfs)
+        #print("TEST STATS DF", test_stats_df)
+        #print("TEST STATS DF INDEX", test_stats_df.index)
         test_stats_df['pval'] = [np.mean(test_stats_df.test_stat[col_name] <= boot_dfs[col_name]) for col_name in test_stats_df.index]        
         test_stats_df['method'] = test_stats_df.index
         test_stats_df = test_stats_df.merge(self.detector_meta_df, how="inner", left_on="selected_model", right_on="model_idx")
@@ -763,11 +855,12 @@ class CVTestingTwoSided(SplitTesting):
         )
 
     def _test_two_sided(
-        self, np_X, np_Y, ml_mdl
+        self, np_X, np_Y, ml_mdl, preds
     ):
         logging.info("CV TESTING")
         np.random.seed(self.random_state)
-        pred_prob = ml_mdl.predict_proba(np_X[:, ml_mdl.train_axes])[:, 1]
+        #pred_prob = ml_mdl.predict_proba(np_X[:, ml_mdl.train_axes])[:, 1]
+        pred_prob = preds
         residuals_greater = self._get_residual(np_Y, pred_prob, test_greater=True).reshape((1,-1))
         residuals_less = -self._get_residual(np_Y, pred_prob, test_greater=False).reshape((1,-1))
         
@@ -882,7 +975,7 @@ class SplitScore(SplitTesting):
             thres = partition[pred_vals.size - min_num]
             return pred_vals > thres
 
-    def _get_test_stats(self, pred_val_list, detector_meta_df, test_residuals, null_prob=None, pred_prob=None, test_greater=None, do_print=False) -> pd.Series:
+    def _get_test_stats(self, pred_val_list, detector_meta_df, test_residuals, acc_list=None, null_prob=None, pred_prob=None, test_greater=None, do_print=False) -> pd.Series:
         """
         Calculate the CUSUM statistic up to specific quantiles
         and the test statistic at specific quantiles.
@@ -895,7 +988,7 @@ class SplitScore(SplitTesting):
 
             mask = self._get_mask(all_pred_vals_sorted)
             if do_print:
-                print("mask", mask.sum())
+                #print("mask", mask.sum())
                 logging.info("mask %d", mask.sum())
             
             pred_vals_sorted = all_pred_vals_sorted[mask]
@@ -932,6 +1025,9 @@ class SplitScore(SplitTesting):
                     }))
                     cumsum_list[-1]["setting"] = "%s_0" % z_func_name
                     cumsum_list[-1]["model"] = detector_meta_df.name[idx]
+                    cumsum_list[-1]["params"] = str(detector_meta_df.params[idx])
+                    if acc_list is not None:
+                        cumsum_list[-1]["auc"] = str(detector_meta_df.auc[idx])
                     cumsum_list[-1]["alternative"] = self.alternative
                     cumsum_list[-1]["name"] = self.__class__.__name__
 
@@ -965,33 +1061,63 @@ class SplitScore(SplitTesting):
         Creates control chart
         """
         if plot_df is not None:
-            print(plot_df)
+            sns.set_theme(rc={'figure.figsize':(20, 12)})
+            #print(plot_df)
             plot_df['class_name'] = plot_df.model.str.split("_", expand=True)[0]
             plot_df = plot_df.rename({
                 'class_name': 'Detector',
                 'normalized_x': 'Quantile',
                 'cusum': 'Cumulative score',
             }, axis=1)
+            plot_df['params'] = '(AUC: ' + plot_df['auc'].round(2).astype(str) + ') ' + plot_df['params']
+            #print(plot_df)
+            
+            
+            # Preserve the original values
+            plot_df['Model Hyperparameters (AUC)'] = plot_df['params']
+
+            # Get the unique values in 'params'
+            unique_params = plot_df['Model Hyperparameters (AUC)'].unique()
+
+            # Create a mapping from each unique value to 'Hyperparameter Setting X'
+            param_mapping = {param: f'Model {i+1}' for i, param in enumerate(unique_params)}
+
+            # Replace the values in the 'params' column using the mapping
+            plot_df['Model Hyperparameters (AUC)'] = plot_df['Model Hyperparameters (AUC)'].map(param_mapping) + ' (AUC: ' + plot_df['auc'].round(2).astype(str) + ')'
+
+            
             
             a = sns.relplot(
                 data=plot_df[plot_df.setting == "gval_0"].reset_index(drop=True),
                 x='Quantile',
                 y='Cumulative score',
-                hue='Detector',
-                style="model",
-                kind="line",
-                legend=False)
-            print(a._legend_data)
+                hue='Model Hyperparameters (AUC)',
+                style="Detector",
+                kind="line")
+            #print(a._legend_data)
             cols = sns.color_palette()
             # TODO: FIX UP PLOTTING COLOR
+            """
             name_to_color = {
-                'Random Forest': cols[0],
-                'Kernel Logistic': cols[1],
+                'Kernel Logistic': cols[0],
+                'Random Forest': cols[1],
             }
-            patches = [matplotlib.lines.Line2D([0], [0], color=v, label=k) for k,v in
-                    name_to_color.items()]
+            """
+            
+            # Remove the default legend
+            a._legend.remove()
 
-            plt.legend(handles=patches)
+            #patches = [matplotlib.lines.Line2D([0], [0], color=v, label=k) for k,v in
+            #        name_to_color.items()]
+
+            plt.legend(
+                loc='upper left',
+                fontsize='small',
+                frameon=True,
+                bbox_to_anchor=(1.05, 1)
+            )
+            #a.ax.set_position([0.15, 0.15, 0.7, 0.7])
+            a.fig.suptitle('Test: ' + plot_df.name[0] + ', Alternative Hypothesis: ' + plot_df.alternative[0])
             plt.savefig(plot_file)
     
     def clean_for_saving(self, test_stat_df, cols_to_save=['max_gval']):
@@ -1094,14 +1220,15 @@ class CVScore(CVTesting, SplitScore):
             alternative,
             random_state=random_state)
 
-    def get_feat_imports(self, test_stats_df, orig_ml_mdl, test_X, test_Y, n_repeats: int = 1, col_names: str = ["max_gval"]) -> pd.DataFrame:
+    def get_feat_imports(self, test_stats_df, orig_ml_mdl, test_X, test_Y, preds, n_repeats: int = 5, col_names: str = ["max_gval"]) -> pd.DataFrame:
         """
         Calculate feature importance, relative to test statistic
         """
         assert self.alternative != "both"
         test_greater = self.alternative == "greater"
         
-        pred_prob = orig_ml_mdl.predict_proba(test_X[:, orig_ml_mdl.train_axes])[:,1]
+        #pred_prob = orig_ml_mdl.predict_proba(test_X[:, orig_ml_mdl.train_axes])[:,1]
+        pred_prob = preds
         test_X_aug = self._get_x_features(test_X, pred_prob)
         
         residuals = self._get_residual(test_Y, pred_prob, test_greater=test_greater).reshape((1,-1))
@@ -1198,7 +1325,7 @@ class CVScoreTwoSided(CVTestingTwoSided, SplitScoreTwoSided):
             random_state=random_state,
         )
 
-    def get_feat_imports(self, test_stats_df, orig_ml_mdl, test_X, test_Y, n_repeats: int = 1, col_names: str = ["max_gval"]) -> pd.DataFrame:
+    def get_feat_imports(self, test_stats_df, orig_ml_mdl, test_X, test_Y, n_repeats: int = 5, col_names: str = ["max_gval"]) -> pd.DataFrame:
         """
         Calculate feature importance, relative to test statistic
         """
@@ -1299,6 +1426,10 @@ class LogisticRecalibration(SplitScore):
         # This is just to initialize things. We override it in the next line
         detector.fit(np_X_aug, np_Y)
         # just need some large positive number so logistic recalibration procedure will have a non-negative valued detector
+        
+        print("HOW MANY SAMPLES ARE WE TRAINING THE RESIDUAL MODELS WITH: ", len(train_idxs))
+        #print(dsd)
+        
         detector.intercept_ = 10
         detector.coef_[:] = 0
         detector.coef_[0] = 1
@@ -1334,6 +1465,10 @@ class LogisticRecalibrationTwoSided(SplitScoreTwoSided):
         Doesn't actually fit a model. Only returns a model that returns the predicted probability
         from the original ML model
         """
+        
+        print("HOW MANY SAMPLES ARE WE TRAINING THE RESIDUAL MODELS WITH: ", len(train_idxs))
+        #print(dsd)
+        
         detector = LinearRegression(fit_intercept=False)
         np_X_aug = self._get_x_features(np_X, pred_prob)
         # This is just to initialize things. We override it in the next line

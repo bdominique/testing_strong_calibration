@@ -34,7 +34,7 @@ def parse_args():
     parser.add_argument(
         "--n-repeats",
         type=int,
-        default=10,
+        default=5,
     )
     parser.add_argument(
         "--dataset-template",
@@ -65,6 +65,12 @@ def parse_args():
         "--feature-file-template",
         type=str,
         default=None,
+    )
+    parser.add_argument(
+        "--pred-file",
+        type=str,
+        default="data/1st_isic.csv",
+        help="csv file containing predictions from model",
     )
     args = parser.parse_args()
     args.dataset = args.dataset_template.replace("SEED", str(args.seed))
@@ -97,11 +103,15 @@ def main():
     # load detector
     with open(args.detector_file, "rb") as f:
         detector = pickle.load(f)
+    #load predictions from csv file
+    with open(args.pred_file, "rb") as f:
+        pred_dict = pd.read_csv(f)
+        preds = pred_dict["target"].to_numpy()
     
     test_stats_df = pd.read_csv(args.res_file)
 
     # get feature importance
-    feat_imports_df = detector.get_feat_imports(test_stats_df, ml_mdl, np_X, np_Y, n_repeats=args.n_repeats)
+    feat_imports_df = detector.get_feat_imports(test_stats_df, ml_mdl, np_X, np_Y, preds, n_repeats=args.n_repeats)
     if feat_imports_df is not None:
         feat_imports_df.to_csv(args.feature_file, index=False)
 

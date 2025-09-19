@@ -21,6 +21,7 @@ from common import *
 from detector import *
 
 
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Test for strong calibration")
     parser.add_argument(
@@ -38,7 +39,7 @@ def parse_args():
     parser.add_argument(
         "--detection-params",
         type=str,
-        default="testing_dict.json",
+        default= "testing_dict.json",
         help="file name containing the hyperparameters to consider for each residual model",
     )
     parser.add_argument("--alpha", type=float, default=0.05, help="Type I error")
@@ -105,7 +106,7 @@ def parse_args():
     parser.add_argument(
         "--dataset-template",
         type=str,
-        default="_output/dataSEED.pkl",
+        default="_output/isic_data_SEED.pkl",
         help="pickle file containing the dataset (if SEED is in the file name, we replace SEED with the provided seed number)",
     )
     parser.add_argument(
@@ -126,12 +127,18 @@ def parse_args():
     parser.add_argument(
         "--detector-file-template",
         type=str,
-        default=None,
+        default="_output/detectorSEED.pkl",
         help="pickle file to save the test class, if desired",
     )
-    parser.add_argument("--plot-file-template", type=str, default=None)
+    parser.add_argument("--plot-file-template", type=str, default= "_output/plotSEED.csv")
+    parser.add_argument(
+        "--pred-file",
+        type=str,
+        default="data/1st_isic.csv",
+        help="csv file containing predictions from model",
+    )
     args = parser.parse_args()
-    args.detection_models = args.detection_models.split("_")
+    args.detection_models = args.detection_models.split(",")
     args.axes = [
         -1
     ]  # default pre-specified axis to use for HL and Platt testing procedures
@@ -147,6 +154,8 @@ def parse_args():
         if args.plot_file_template is not None
         else None
     )
+
+    
     args.log_file = args.log_file_template.replace("SEED", str(args.seed))
     args.res_file = args.res_file_template.replace("SEED", str(args.seed))
     return args
@@ -157,13 +166,13 @@ def load_test_data(args):
     with open(args.dataset, "rb") as f:
         data_dict = pickle.load(f)
         feature_names = data_dict["feature_names"]
-
+    
     if isspmatrix(data_dict["test"]["X"]):
         data_dict["test"]["X"] = data_dict["test"]["X"].toarray()
 
-    assert data_dict["test"]["X"].shape[0] >= args.n_test
-    np_X = data_dict["test"]["X"][: args.n_test]
-    np_Y = data_dict["test"]["y"].flatten()[: args.n_test]
+    assert data_dict["test"]["X"].shape[0] >= 1 # args.n_test
+    np_X = data_dict["test"]["X"]#[: args.n_test]
+    np_Y = data_dict["test"]["y"].flatten()#[: args.n_test]
     logging.info("dataset size %s", np_X.shape)
 
     shuffle_idx = np.random.choice(np_X.shape[0], np_X.shape[0], replace=False)
@@ -241,7 +250,9 @@ def create_detector(feature_names, test_axes, args):
             ]
         )
         detection_mdl_dict["KernelLogistic"] = clf
-
+    
+    print("DETECTION MODELS:", args.detection_models)
+    print("MODEL DICTIONARY: ", detection_mdl_dict)
     detect_param_dict = None
     if args.detection_params:
         with open(args.detection_params, "r") as f:
@@ -383,6 +394,12 @@ def main():
 
     # Load test data
     np_X, np_Y, true_mu, feature_names, test_axes = load_test_data(args)
+    
+    #load predictions from csv file
+    with open(args.pred_file, "rb") as f:
+        pred_dict = pd.read_csv(f)
+        preds = pred_dict["target"].to_numpy()
+        
     # Grandfather in old models
     if not hasattr(ml_mdl, 'train_axes'):
         ml_mdl.train_axes = np.ones(np_X.shape[1], dtype=bool)
@@ -401,6 +418,7 @@ def main():
         np_X,
         np_Y,
         ml_mdl,
+        preds,
     )
     logging.info("run time %d", int(time.time() - st_time))
 

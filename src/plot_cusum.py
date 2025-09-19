@@ -31,6 +31,14 @@ def parse_args():
         type=int,
         default=500,
     )
+    """
+    parser.add_argument(
+    "--detection-params",
+    type=str,
+    default= "testing_dict.json",
+    help="file name containing the hyperparameters to consider for each residual model",
+    )
+    """
     parser.add_argument(
         "--n-repeats",
         type=int,
@@ -39,7 +47,7 @@ def parse_args():
     parser.add_argument(
         "--dataset-template",
         type=str,
-        default="_output/dataSEED.pkl",
+        default="_output/isic_data_1.pkl",
     )
     parser.add_argument(
         "--mdl-file-template",
@@ -59,7 +67,7 @@ def parse_args():
     parser.add_argument(
         "--detector-file-template",
         type=str,
-        default=None,
+        default="_output/detectorSEED.pkl",
     )
     args = parser.parse_args()
     args.dataset = args.dataset_template.replace("SEED", str(args.seed))
@@ -73,7 +81,13 @@ def parse_args():
 def main():
     args = parse_args()
     np.random.seed(args.seed)
-
+ 
+    """
+    detect_param_dict = None
+    if args.detection_params:
+        with open(args.detection_params, "r") as f:
+            detect_param_dict = json.load(f)
+    """
     # Load the ML model to evaluate
     with open(args.mdl_file, "rb") as f:
         ml_mdl = pickle.load(f)

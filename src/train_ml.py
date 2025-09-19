@@ -97,7 +97,7 @@ def main():
         format="%(message)s", filename=args.log_file, level=logging.INFO
     )
     logging.info(args)
-
+    """
     # Generate training data
     with open(args.dataset_file, "rb") as f:
         data_dict = pickle.load(f)
@@ -112,7 +112,7 @@ def main():
             )
         else:
             train_axes = np.arange(data_dict["train"]["X"].shape[1])
-
+    """
     with open(args.param_dict_file, "r") as f:
         full_param_dict = json.load(f)
         param_dict = full_param_dict[args.model_type]
@@ -130,6 +130,7 @@ def main():
         base_mdl = MLPClassifier(early_stopping=True, n_iter_no_change=50)
     else:
         raise NotImplementedError("model type not implemented")
+    """
     if max([len(a) for a in param_dict.values()]) > 1:
         # If there is tuning to do
         grid_cv = GridSearchCV(estimator=base_mdl, param_grid=param_dict, cv=3, n_jobs=1, verbose=4, scoring='neg_log_loss')
@@ -147,12 +148,14 @@ def main():
         print(base_mdl)
         logging.info(base_mdl)
     # print("MODEL OOB", mdl.oob_score_)
+    """
+    
     
     if args.model_type != "LogisticRegression":
         mdl = CalibratedClassifierCV(base_mdl, cv=args.calib_cv, method=args.calib_method)
     else:
         mdl = base_mdl
-
+    """
     print("training data %s", data_dict["train"]["X"][:,train_axes].shape)
     logging.info("training data %s", data_dict["train"]["X"][:,train_axes].shape)
     mdl.fit(
@@ -160,7 +163,10 @@ def main():
         data_dict["train"]["y"].flatten(),
         )
     mdl.train_axes = train_axes
-    
+    """ 
+    # the resason we don't insert the probabilities here is because we're using them all for testing. they will be 
+    #inserted into the detector.py and subgroup_testing.py
+    """
     pred_probs = mdl.predict_proba(data_dict["train"]["X"][:,train_axes])[:,1]
     val, cts = np.unique(pred_probs, return_counts=True)
     print("most common count", cts.max())
@@ -169,10 +175,11 @@ def main():
     if args.model_type == "LogisticRegression":
         logging.info("intercept %s", mdl.intercept_)
         logging.info("coef %s", mdl.coef_)
-
+    """
     with open(args.mdl_file, "wb") as f:
         pickle.dump(mdl, f)
-
+    
+    """
     # plot calibration curve
     if args.plot_file is not None:
         test_key = "bigtest" if "bigtest" in data_dict else "test"
@@ -188,7 +195,7 @@ def main():
         # plt.clf()
         # plt.hist(pred_prob, log="y")
         # plt.show()
-
+    """
 
 if __name__ == "__main__":
     main()

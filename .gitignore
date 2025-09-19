@@ -3,6 +3,12 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+
+# Data directories - contain proprietary/large datasets
+data/
+exp_prove/
+exp_isic/
+
 # C extensions
 *.so
 
