@@ -3,7 +3,7 @@
 This repository provides the R code used to generate all results seen in section 4.1. This corresponds to Tables 1-6 in our paper. The files are located at `testing_strong_calibration/ISIC_statistical_analysis.R` and `testing_strong_calibration/prove_statistical_analysis.R`.
 
 
-This repository also provides an experimental python pipeline for testing strong calibration in pre-trained models across different subgroups, adapted from Feng et al.'s paper ["Is this model reliable for everyone? Testing for strong calibration"](https://arxiv.org/abs/2307.15247). This corresponds to Table 7 and Figures 1-4 in our paper.
+This repository also provides the python code used to generate all results seen in section 4.2. This corresponds to Table 7 and Figures 1-4 in our paper. This is an experiment pipeline for testing strong calibration in pre-trained models across different subgroups, adapted from Feng et al.'s paper ["Is this model reliable for everyone? Testing for strong calibration"](https://arxiv.org/abs/2307.15247). 
 
 **Original Repository:** [https://github.com/jjfeng/testing_strong_calibration](https://github.com/jjfeng/testing_strong_calibration)
 
